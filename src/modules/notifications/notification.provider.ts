@@ -17,6 +17,8 @@ type SendPushMessageResult = {
   shouldDeactivateToken?: boolean
 }
 
+const FCM_REQUEST_TIMEOUT_MS = 10_000
+
 let cachedAccessToken: { token: string; expiresAt: number } | null = null
 
 const getAccessToken = async () => {
@@ -124,7 +126,7 @@ export const sendPushMessage = async (
         headers: {
           Authorization: `Bearer ${accessToken}`,
         },
-        timeout: 10000,
+        timeout: FCM_REQUEST_TIMEOUT_MS,
       }
     )
 

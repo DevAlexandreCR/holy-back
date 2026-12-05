@@ -1,30 +1,26 @@
 import cron, { ScheduledTask } from 'node-cron'
 import { config } from '../config/env'
 import { runUserStreakMaintenance } from '../modules/devotionals/devotionalEngagement.service'
+import { runQueuedJob } from './jobRunner'
+
+const JOB_NAME = 'UserStreakMaintenanceJob'
 
 const runStreakMaintenanceJob = async () => {
   const result = await runUserStreakMaintenance()
   console.log(
-    `[UserStreakMaintenanceJob] Reconciled ${result.processed} user streaks`
+    `[${JOB_NAME}] Reconciled ${result.processed} user streaks`
   )
 }
 
 export const registerUserStreakMaintenanceJob = (): ScheduledTask => {
   console.log(
-    `[UserStreakMaintenanceJob] Registering cron at "${config.jobs.userStreakMaintenanceCron}" (UTC)`
+    `[${JOB_NAME}] Registering cron at "${config.jobs.userStreakMaintenanceCron}" (UTC)`
   )
 
   return cron.schedule(
     config.jobs.userStreakMaintenanceCron,
-    async () => {
-      try {
-        await runStreakMaintenanceJob()
-      } catch (error) {
-        console.error(
-          '[UserStreakMaintenanceJob] Unhandled error during scheduled run',
-          error
-        )
-      }
+    () => {
+      void runQueuedJob(JOB_NAME, runStreakMaintenanceJob)
     },
     {
       timezone: 'UTC',
@@ -33,9 +29,5 @@ export const registerUserStreakMaintenanceJob = (): ScheduledTask => {
 }
 
 export const runUserStreakMaintenanceOnce = async () => {
-  try {
-    await runStreakMaintenanceJob()
-  } catch (error) {
-    console.error('[UserStreakMaintenanceJob] Initial run failed', error)
-  }
+  await runQueuedJob(JOB_NAME, runStreakMaintenanceJob)
 }
