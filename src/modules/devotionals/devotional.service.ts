@@ -2774,6 +2774,67 @@ const getEffectiveSkipSignal = ({
   }
 }
 
+export type RankingTransactionRunner = <T>(
+  run: (tx: Prisma.TransactionClient) => Promise<T>
+) => Promise<T>
+
+type RankingUpdate = {
+  devotionalId: string
+  fromPublicationState: DevotionalPublicationState
+  toPublicationState: DevotionalPublicationState
+  score: number
+  featuredUntil: Date | null
+  scoredAt: Date
+}
+
+export const applyRankingUpdates = async (
+  updates: RankingUpdate[],
+  transactionRunner: RankingTransactionRunner = (run) => prisma.$transaction(run)
+): Promise<{ newlyFeaturedIds: string[] }> => {
+  const newlyFeaturedIds: string[] = []
+
+  for (const update of updates) {
+    try {
+      const changed = await transactionRunner(async (tx) => {
+        await tx.devotional.update({
+          where: { id: update.devotionalId },
+          data: {
+            rankingScore: update.score,
+            lastScoredAt: update.scoredAt,
+            publicationState: update.toPublicationState,
+            featuredUntil: update.featuredUntil,
+          },
+        })
+
+        return recordPublicationStateTransition(tx, {
+          devotionalId: update.devotionalId,
+          fromPublicationState: update.fromPublicationState,
+          toPublicationState: update.toPublicationState,
+          source: DevotionalStateTransitionSource.RANKING,
+          metadata: {
+            ranking_score: update.score,
+          },
+        })
+      })
+
+      if (
+        changed &&
+        update.toPublicationState === DevotionalPublicationState.FEATURED &&
+        update.fromPublicationState !== DevotionalPublicationState.FEATURED
+      ) {
+        newlyFeaturedIds.push(update.devotionalId)
+      }
+    } catch (error) {
+      console.error(
+        `[rescoreDevotionals] Failed to persist ranking update for devotional ${update.devotionalId}`,
+        error
+      )
+    }
+  }
+
+  return { newlyFeaturedIds }
+}
+
 export const rescoreDevotionals = async () => {
   const authorImpressions = await getAuthorImpressionsLast24h()
   const candidates = await prisma.devotional.findMany({
@@ -2811,137 +2872,118 @@ export const rescoreDevotionals = async () => {
 
   const now = new Date()
 
-  const newlyFeaturedIds: string[] = []
+  const updates: RankingUpdate[] = []
 
-  await prisma.$transaction(async (tx) => {
-    for (const devotional of candidates) {
-      const ageHours = devotional.publishedAt
-        ? Math.max(
-            0,
-            (now.getTime() - devotional.publishedAt.getTime()) /
-              (1000 * 60 * 60)
-          )
-        : 0
-      const uniqueImpressionCount = devotional.uniqueImpressionCount
-      const uniqueImpressions = Math.max(uniqueImpressionCount, 1)
-      const weightedEngagement =
-        devotional.likeCount * devotionalRankingPolicy.scoreWeights.like +
-        devotional.commentCount * devotionalRankingPolicy.scoreWeights.comment +
-        devotional.shareCount * devotionalRankingPolicy.scoreWeights.share +
-        devotional.saveCount * devotionalRankingPolicy.scoreWeights.save +
-        devotional.readCompleteCount *
-          devotionalRankingPolicy.scoreWeights.readComplete
-      const qualityRate = weightedEngagement / Math.max(uniqueImpressions, 25)
-      const freshness = 1 / (1 + ageHours / 24)
-      const { effectiveSkipRate, skipPenalty } = getEffectiveSkipSignal({
-        skipCount: devotional.skipCount,
-        uniqueImpressionCount,
-        ageHours,
-      })
-      const readCompleteRate = devotional.readCompleteCount / uniqueImpressions
-      const saveRate = devotional.saveCount / uniqueImpressions
-      const shareRate = devotional.shareCount / uniqueImpressions
-      const reportRate = devotional.reportCount / uniqueImpressions
-      const authorPenalty = Math.log10(
-        1 +
-          (authorImpressions.get(devotional.authorId) ?? 0) /
-            devotionalRankingPolicy.scoreWeights
-              .authorPenaltyImpressionsDivisor
+  for (const devotional of candidates) {
+    const ageHours = devotional.publishedAt
+      ? Math.max(
+          0,
+          (now.getTime() - devotional.publishedAt.getTime()) /
+            (1000 * 60 * 60)
+        )
+      : 0
+    const uniqueImpressionCount = devotional.uniqueImpressionCount
+    const uniqueImpressions = Math.max(uniqueImpressionCount, 1)
+    const weightedEngagement =
+      devotional.likeCount * devotionalRankingPolicy.scoreWeights.like +
+      devotional.commentCount * devotionalRankingPolicy.scoreWeights.comment +
+      devotional.shareCount * devotionalRankingPolicy.scoreWeights.share +
+      devotional.saveCount * devotionalRankingPolicy.scoreWeights.save +
+      devotional.readCompleteCount *
+        devotionalRankingPolicy.scoreWeights.readComplete
+    const qualityRate = weightedEngagement / Math.max(uniqueImpressions, 25)
+    const freshness = 1 / (1 + ageHours / 24)
+    const { effectiveSkipRate, skipPenalty } = getEffectiveSkipSignal({
+      skipCount: devotional.skipCount,
+      uniqueImpressionCount,
+      ageHours,
+    })
+    const readCompleteRate = devotional.readCompleteCount / uniqueImpressions
+    const saveRate = devotional.saveCount / uniqueImpressions
+    const shareRate = devotional.shareCount / uniqueImpressions
+    const reportRate = devotional.reportCount / uniqueImpressions
+    const authorPenalty = Math.log10(
+      1 +
+        (authorImpressions.get(devotional.authorId) ?? 0) /
+          devotionalRankingPolicy.scoreWeights
+            .authorPenaltyImpressionsDivisor
+    )
+    const score =
+      weightedEngagement * freshness +
+      qualityRate *
+        devotionalRankingPolicy.scoreWeights.qualityRateMultiplier -
+      devotional.reportCount *
+        devotionalRankingPolicy.scoreWeights.reportPenalty -
+      skipPenalty -
+      authorPenalty
+
+    let publicationState = devotional.publicationState
+    let featuredUntil = devotional.featuredUntil
+
+    const qualifiesFeatured =
+      uniqueImpressionCount >=
+        devotionalRankingPolicy.promotion.featured.uniqueImpressions &&
+      score >= devotionalRankingPolicy.promotion.featured.score &&
+      readCompleteRate >=
+        devotionalRankingPolicy.promotion.featured.readCompleteRate &&
+      shareRate >= devotionalRankingPolicy.promotion.featured.shareRate &&
+      reportRate < devotionalRankingPolicy.promotion.featured.reportRate &&
+      effectiveSkipRate < devotionalRankingPolicy.promotion.featured.skipRate
+
+    const qualifiesTrending =
+      uniqueImpressionCount >=
+        devotionalRankingPolicy.promotion.trending.uniqueImpressions &&
+      score >= devotionalRankingPolicy.promotion.trending.score &&
+      readCompleteRate >=
+        devotionalRankingPolicy.promotion.trending.readCompleteRate &&
+      saveRate >= devotionalRankingPolicy.promotion.trending.saveRate &&
+      reportRate < devotionalRankingPolicy.promotion.trending.reportRate &&
+      effectiveSkipRate < devotionalRankingPolicy.promotion.trending.skipRate
+
+    if (publicationState === DevotionalPublicationState.FEATURED) {
+      const featureExpired =
+        !featuredUntil || featuredUntil.getTime() <= now.getTime()
+      const privilegedFeaturedAuthor = getsPrivilegedInitialVisibility(
+        devotional.author.role
       )
-      const score =
-        weightedEngagement * freshness +
-        qualityRate *
-          devotionalRankingPolicy.scoreWeights.qualityRateMultiplier -
-        devotional.reportCount *
-          devotionalRankingPolicy.scoreWeights.reportPenalty -
-        skipPenalty -
-        authorPenalty
-
-      let publicationState = devotional.publicationState
-      let featuredUntil = devotional.featuredUntil
-
-      const qualifiesFeatured =
-        uniqueImpressionCount >=
-          devotionalRankingPolicy.promotion.featured.uniqueImpressions &&
-        score >= devotionalRankingPolicy.promotion.featured.score &&
-        readCompleteRate >=
-          devotionalRankingPolicy.promotion.featured.readCompleteRate &&
-        shareRate >= devotionalRankingPolicy.promotion.featured.shareRate &&
-        reportRate < devotionalRankingPolicy.promotion.featured.reportRate &&
-        effectiveSkipRate < devotionalRankingPolicy.promotion.featured.skipRate
-
-      const qualifiesTrending =
-        uniqueImpressionCount >=
-          devotionalRankingPolicy.promotion.trending.uniqueImpressions &&
-        score >= devotionalRankingPolicy.promotion.trending.score &&
-        readCompleteRate >=
-          devotionalRankingPolicy.promotion.trending.readCompleteRate &&
-        saveRate >= devotionalRankingPolicy.promotion.trending.saveRate &&
-        reportRate < devotionalRankingPolicy.promotion.trending.reportRate &&
-        effectiveSkipRate < devotionalRankingPolicy.promotion.trending.skipRate
-
-      if (publicationState === DevotionalPublicationState.FEATURED) {
-        const featureExpired =
-          !featuredUntil || featuredUntil.getTime() <= now.getTime()
-        const privilegedFeaturedAuthor = getsPrivilegedInitialVisibility(
-          devotional.author.role
-        )
-        if (
-          !featureExpired &&
-          (privilegedFeaturedAuthor ||
-            score >= devotionalRankingPolicy.decay.featuredScoreFloor)
-        ) {
-          publicationState = DevotionalPublicationState.FEATURED
-        } else if (score >= devotionalRankingPolicy.decay.trendingScoreFloor) {
-          publicationState = DevotionalPublicationState.TRENDING
-          featuredUntil = null
-        } else {
-          publicationState = DevotionalPublicationState.PUBLISHED_LOW_REACH
-          featuredUntil = null
-        }
-      } else if (qualifiesFeatured) {
+      if (
+        !featureExpired &&
+        (privilegedFeaturedAuthor ||
+          score >= devotionalRankingPolicy.decay.featuredScoreFloor)
+      ) {
         publicationState = DevotionalPublicationState.FEATURED
-        featuredUntil = new Date(
-          now.getTime() +
-            devotionalRankingPolicy.featureDurationHours * 60 * 60 * 1000
-        )
-      } else if (qualifiesTrending) {
+      } else if (score >= devotionalRankingPolicy.decay.trendingScoreFloor) {
         publicationState = DevotionalPublicationState.TRENDING
         featuredUntil = null
       } else {
         publicationState = DevotionalPublicationState.PUBLISHED_LOW_REACH
         featuredUntil = null
       }
-
-      await tx.devotional.update({
-        where: { id: devotional.id },
-        data: {
-          rankingScore: score,
-          lastScoredAt: now,
-          publicationState,
-          featuredUntil,
-        },
-      })
-
-      const changed = await recordPublicationStateTransition(tx, {
-        devotionalId: devotional.id,
-        fromPublicationState: devotional.publicationState,
-        toPublicationState: publicationState,
-        source: DevotionalStateTransitionSource.RANKING,
-        metadata: {
-          ranking_score: score,
-        },
-      })
-
-      if (
-        changed &&
-        publicationState === DevotionalPublicationState.FEATURED &&
-        devotional.publicationState !== DevotionalPublicationState.FEATURED
-      ) {
-        newlyFeaturedIds.push(devotional.id)
-      }
+    } else if (qualifiesFeatured) {
+      publicationState = DevotionalPublicationState.FEATURED
+      featuredUntil = new Date(
+        now.getTime() +
+          devotionalRankingPolicy.featureDurationHours * 60 * 60 * 1000
+      )
+    } else if (qualifiesTrending) {
+      publicationState = DevotionalPublicationState.TRENDING
+      featuredUntil = null
+    } else {
+      publicationState = DevotionalPublicationState.PUBLISHED_LOW_REACH
+      featuredUntil = null
     }
-  })
+
+    updates.push({
+      devotionalId: devotional.id,
+      fromPublicationState: devotional.publicationState,
+      toPublicationState: publicationState,
+      score,
+      featuredUntil,
+      scoredAt: now,
+    })
+  }
+
+  const { newlyFeaturedIds } = await applyRankingUpdates(updates)
 
   for (const devotionalId of newlyFeaturedIds) {
     await sendDevotionalNotifications({

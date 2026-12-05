@@ -1,29 +1,24 @@
 import cron, { ScheduledTask } from 'node-cron'
 import { rescoreDevotionals } from '../modules/devotionals/devotional.service'
+import { runQueuedJob } from './jobRunner'
 
 const DEVOTIONAL_RANKING_CRON = '*/15 * * * *'
+const JOB_NAME = 'DevotionalRankingJob'
 
 const runRankingJob = async () => {
   const result = await rescoreDevotionals()
-  console.log(`[DevotionalRankingJob] Rescored ${result.rescored} devotionals`)
+  console.log(`[${JOB_NAME}] Rescored ${result.rescored} devotionals`)
 }
 
 export const registerDevotionalRankingJob = (): ScheduledTask => {
   console.log(
-    `[DevotionalRankingJob] Registering cron at "${DEVOTIONAL_RANKING_CRON}" (UTC)`
+    `[${JOB_NAME}] Registering cron at "${DEVOTIONAL_RANKING_CRON}" (UTC)`
   )
 
   return cron.schedule(
     DEVOTIONAL_RANKING_CRON,
-    async () => {
-      try {
-        await runRankingJob()
-      } catch (error) {
-        console.error(
-          '[DevotionalRankingJob] Unhandled error during scheduled run',
-          error
-        )
-      }
+    () => {
+      void runQueuedJob(JOB_NAME, runRankingJob)
     },
     {
       timezone: 'UTC',
@@ -32,9 +27,5 @@ export const registerDevotionalRankingJob = (): ScheduledTask => {
 }
 
 export const runDevotionalRankingOnce = async () => {
-  try {
-    await runRankingJob()
-  } catch (error) {
-    console.error('[DevotionalRankingJob] Initial run failed', error)
-  }
+  await runQueuedJob(JOB_NAME, runRankingJob)
 }

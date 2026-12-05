@@ -1,30 +1,26 @@
 import cron, { ScheduledTask } from 'node-cron'
 import { config } from '../config/env'
 import { rebuildDailyAggregates } from '../modules/analytics/analytics.service'
+import { runQueuedJob } from './jobRunner'
+
+const JOB_NAME = 'DailyAggregatesJob'
 
 const runDailyAggregatesJob = async () => {
   const result = await rebuildDailyAggregates({ trailingDays: 7 })
   console.log(
-    `[DailyAggregatesJob] Rebuilt ${result.devotional_rows} devotional rows from ${result.start_date} to ${result.end_date}`
+    `[${JOB_NAME}] Rebuilt ${result.devotional_rows} devotional rows from ${result.start_date} to ${result.end_date}`
   )
 }
 
 export const registerDailyAggregatesJob = (): ScheduledTask => {
   console.log(
-    `[DailyAggregatesJob] Registering cron at "${config.jobs.dailyAggregatesCron}" (UTC)`
+    `[${JOB_NAME}] Registering cron at "${config.jobs.dailyAggregatesCron}" (UTC)`
   )
 
   return cron.schedule(
     config.jobs.dailyAggregatesCron,
-    async () => {
-      try {
-        await runDailyAggregatesJob()
-      } catch (error) {
-        console.error(
-          '[DailyAggregatesJob] Unhandled error during scheduled run',
-          error
-        )
-      }
+    () => {
+      void runQueuedJob(JOB_NAME, runDailyAggregatesJob)
     },
     {
       timezone: 'UTC',
@@ -33,9 +29,5 @@ export const registerDailyAggregatesJob = (): ScheduledTask => {
 }
 
 export const runDailyAggregatesOnce = async () => {
-  try {
-    await runDailyAggregatesJob()
-  } catch (error) {
-    console.error('[DailyAggregatesJob] Initial run failed', error)
-  }
+  await runQueuedJob(JOB_NAME, runDailyAggregatesJob)
 }

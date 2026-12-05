@@ -1,15 +1,18 @@
 import cron, { ScheduledTask } from 'node-cron'
 import { config } from '../config/env'
 import { ensureHolyversoDailyBatch } from '../modules/holyverso/holyversoGeneration.service'
+import { runQueuedJob } from './jobRunner'
+
+const JOB_NAME = 'HolyversoDailyPlannerJob'
 
 const runPlannerJob = async () => {
   if (!config.holyverso.isConfigured) {
-    console.log('[HolyversoDailyPlannerJob] Skipping run because HolyVerso is not configured')
+    console.log(`[${JOB_NAME}] Skipping run because HolyVerso is not configured`)
     return
   }
 
   const batch = await ensureHolyversoDailyBatch()
-  console.log('[HolyversoDailyPlannerJob] Planned batch', {
+  console.log(`[${JOB_NAME}] Planned batch`, {
     batchId: batch?.id ?? null,
     localDate: batch?.localDate ?? null,
     slots: batch?.slots.length ?? 0,
@@ -18,17 +21,13 @@ const runPlannerJob = async () => {
 
 export const registerHolyversoDailyPlannerJob = (): ScheduledTask => {
   console.log(
-    `[HolyversoDailyPlannerJob] Registering cron at "${config.jobs.holyversoDailyPlannerCron}" (UTC)`
+    `[${JOB_NAME}] Registering cron at "${config.jobs.holyversoDailyPlannerCron}" (UTC)`
   )
 
   return cron.schedule(
     config.jobs.holyversoDailyPlannerCron,
-    async () => {
-      try {
-        await runPlannerJob()
-      } catch (error) {
-        console.error('[HolyversoDailyPlannerJob] Unhandled error during scheduled run', error)
-      }
+    () => {
+      void runQueuedJob(JOB_NAME, runPlannerJob)
     },
     {
       timezone: 'UTC',
@@ -37,9 +36,5 @@ export const registerHolyversoDailyPlannerJob = (): ScheduledTask => {
 }
 
 export const runHolyversoDailyPlannerOnce = async () => {
-  try {
-    await runPlannerJob()
-  } catch (error) {
-    console.error('[HolyversoDailyPlannerJob] Initial run failed', error)
-  }
+  await runQueuedJob(JOB_NAME, runPlannerJob)
 }

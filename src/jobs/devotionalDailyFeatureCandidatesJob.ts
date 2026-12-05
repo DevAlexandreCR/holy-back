@@ -1,28 +1,24 @@
 import cron, { ScheduledTask } from 'node-cron'
 import { config } from '../config/env'
 import { runDevotionalDailyFeatureCandidateRefresh } from '../modules/devotionals/devotionalPersonalization.service'
+import { runQueuedJob } from './jobRunner'
+
+const JOB_NAME = 'DevotionalDailyFeatureCandidatesJob'
 
 const runDailyFeatureCandidatesJob = async () => {
   const result = await runDevotionalDailyFeatureCandidateRefresh()
-  console.log('[DevotionalDailyFeatureCandidatesJob] Refreshed candidate pools', result)
+  console.log(`[${JOB_NAME}] Refreshed candidate pools`, result)
 }
 
 export const registerDevotionalDailyFeatureCandidatesJob = (): ScheduledTask => {
   console.log(
-    `[DevotionalDailyFeatureCandidatesJob] Registering cron at "${config.jobs.devotionalDailyFeatureCandidatesCron}" (UTC)`
+    `[${JOB_NAME}] Registering cron at "${config.jobs.devotionalDailyFeatureCandidatesCron}" (UTC)`
   )
 
   return cron.schedule(
     config.jobs.devotionalDailyFeatureCandidatesCron,
-    async () => {
-      try {
-        await runDailyFeatureCandidatesJob()
-      } catch (error) {
-        console.error(
-          '[DevotionalDailyFeatureCandidatesJob] Unhandled error during scheduled run',
-          error
-        )
-      }
+    () => {
+      void runQueuedJob(JOB_NAME, runDailyFeatureCandidatesJob)
     },
     {
       timezone: 'UTC',
@@ -31,9 +27,5 @@ export const registerDevotionalDailyFeatureCandidatesJob = (): ScheduledTask => 
 }
 
 export const runDevotionalDailyFeatureCandidatesOnce = async () => {
-  try {
-    await runDailyFeatureCandidatesJob()
-  } catch (error) {
-    console.error('[DevotionalDailyFeatureCandidatesJob] Initial run failed', error)
-  }
+  await runQueuedJob(JOB_NAME, runDailyFeatureCandidatesJob)
 }

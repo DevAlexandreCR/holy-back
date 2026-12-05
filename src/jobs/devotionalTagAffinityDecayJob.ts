@@ -1,28 +1,24 @@
 import cron, { ScheduledTask } from 'node-cron'
 import { config } from '../config/env'
 import { runDevotionalTagAffinityDecay } from '../modules/devotionals/devotionalPersonalization.service'
+import { runQueuedJob } from './jobRunner'
+
+const JOB_NAME = 'DevotionalTagAffinityDecayJob'
 
 const runTagAffinityDecayJob = async () => {
   const result = await runDevotionalTagAffinityDecay()
-  console.log('[DevotionalTagAffinityDecayJob] Applied pending decay', result)
+  console.log(`[${JOB_NAME}] Applied pending decay`, result)
 }
 
 export const registerDevotionalTagAffinityDecayJob = (): ScheduledTask => {
   console.log(
-    `[DevotionalTagAffinityDecayJob] Registering cron at "${config.jobs.devotionalTagAffinityDecayCron}" (UTC)`
+    `[${JOB_NAME}] Registering cron at "${config.jobs.devotionalTagAffinityDecayCron}" (UTC)`
   )
 
   return cron.schedule(
     config.jobs.devotionalTagAffinityDecayCron,
-    async () => {
-      try {
-        await runTagAffinityDecayJob()
-      } catch (error) {
-        console.error(
-          '[DevotionalTagAffinityDecayJob] Unhandled error during scheduled run',
-          error
-        )
-      }
+    () => {
+      void runQueuedJob(JOB_NAME, runTagAffinityDecayJob)
     },
     {
       timezone: 'UTC',
@@ -31,9 +27,5 @@ export const registerDevotionalTagAffinityDecayJob = (): ScheduledTask => {
 }
 
 export const runDevotionalTagAffinityDecayOnce = async () => {
-  try {
-    await runTagAffinityDecayJob()
-  } catch (error) {
-    console.error('[DevotionalTagAffinityDecayJob] Initial run failed', error)
-  }
+  await runQueuedJob(JOB_NAME, runTagAffinityDecayJob)
 }
