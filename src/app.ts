@@ -20,6 +20,8 @@ export const app = express();
 const webRoot = path.join(process.cwd(), 'web');
 const webWellKnownRoot = path.join(webRoot, '.well-known');
 
+app.set('trust proxy', 1);
+
 app.use(express.json({ limit: '250kb' }));
 app.use('/storage', express.static(path.join(process.cwd(), 'storage')));
 

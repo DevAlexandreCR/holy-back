@@ -12,6 +12,15 @@ import {
   userModerationSelect,
 } from '../user/userModeration.service';
 import { formatNotificationPreferences } from '../notifications/notificationPreferences';
+import { SlidingWindowCounter } from './slidingWindowCounter';
+
+const FORGOT_PASSWORD_EMAIL_RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+const FORGOT_PASSWORD_EMAIL_RATE_LIMIT_MAX = 3;
+
+const forgotPasswordEmailRateLimiter = new SlidingWindowCounter({
+  windowMs: FORGOT_PASSWORD_EMAIL_RATE_LIMIT_WINDOW_MS,
+  max: FORGOT_PASSWORD_EMAIL_RATE_LIMIT_MAX,
+});
 
 type RegisterInput = {
   name: string;
@@ -140,12 +149,14 @@ export const loginUser = async (input: LoginInput) => {
 
 export const forgotPassword = async (email: string) => {
   const user = await prisma.user.findUnique({ where: { email } });
-  const token = user ? crypto.randomBytes(32).toString('hex') : null;
+  const isWithinEmailRateLimit =
+    !user || forgotPasswordEmailRateLimiter.consume(email.trim().toLowerCase());
+  const token = user && isWithinEmailRateLimit ? crypto.randomBytes(32).toString('hex') : null;
   const expiresAt = token
     ? new Date(Date.now() + config.auth.resetTokenTtlMinutes * 60 * 1000)
     : null;
 
-  if (user) {
+  if (user && isWithinEmailRateLimit) {
     await prisma.user.update({
       where: { id: user.id },
       data: {
